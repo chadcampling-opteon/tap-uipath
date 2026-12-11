@@ -1,0 +1,9 @@
+{
+    "client_id": "oAuth ClientId",
+    "client_secret": "oAuth ClientSecret",
+    "organization": "UIPath Organization",
+    "tenant": "UIPath Tenant/Environment",
+    "folder_paths": [],
+    "start_date": "2023-07-01T00:00:00Z"
+  }
+
