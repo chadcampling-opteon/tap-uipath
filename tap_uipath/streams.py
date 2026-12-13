@@ -5,7 +5,11 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from tap_uipath.client import UiPathFolderScopedStream, UiPathStream
+from tap_uipath.client import (
+    UiPathFeedScopedStream,
+    UiPathFolderScopedStream,
+    UiPathStream,
+)
 
 if sys.version_info >= (3, 12):
     from typing import override
@@ -17,6 +21,9 @@ if TYPE_CHECKING:
 
     from singer_sdk.helpers.types import Context
     from singer_sdk.streams.rest import HTTPRequest, PageContext
+
+# Stable non-null PK / partition key for the tenant processes feed.
+TENANT_FEED_ID = ""
 
 
 class FoldersStream(UiPathStream):
@@ -37,7 +44,6 @@ class FoldersStream(UiPathStream):
         if header_path:
             request.headers["X-UIPATH-FolderPath"] = str(header_path)
         return request
-
 
     @override
     def get_child_context(
@@ -110,16 +116,75 @@ class JobsStream(UiPathFolderScopedStream):
         return f"LastModificationTime ge {ts} or CreationTime ge {ts}"
 
 
-class ProcessesStream(UiPathFolderScopedStream):
-    """Published process packages visible in a folder."""
+class ProcessesStream(UiPathFeedScopedStream):
+    """Published process packages, once per unique package feed.
+
+    Resolves each folder's feed via ``PackageFeeds/GetFolderFeed``, then syncs the
+    tenant feed once (no ``feedId``) plus each distinct folder feed GUID once.
+    """
 
     name = "processes"
     path = "/Processes"
-    primary_keys: ClassVar[tuple[str, ...]] = ("Key",)
+    primary_keys: ClassVar[tuple[str, ...]] = ("Key", "feed_id")
     replication_key = None
     openapi_component = "ProcessDto"
-    parent_stream_type = FoldersStream
     odata_orderby = "Published asc, Key asc"
+
+    @property
+    @override
+    def partitions(self) -> list[dict] | None:
+        """Tenant feed plus one partition per unique folder package feed."""
+        feeds: dict[str, list[str]] = {}
+        for folder in self.iter_folders():
+            folder_path = str(folder["FullyQualifiedName"])
+            folder_id = folder["Id"]
+            feed_id = self.get_folder_feed_id(folder_id, folder_path)
+            if not feed_id:
+                continue
+            feeds.setdefault(feed_id, []).append(folder_path)
+
+        partitions: list[dict] = [
+            {"feed_id": TENANT_FEED_ID, "folder_paths": []},
+        ]
+        for feed_id, folder_paths in sorted(feeds.items(), key=lambda item: item[0]):
+            partitions.append(
+                {
+                    "feed_id": feed_id,
+                    "folder_paths": sorted(folder_paths),
+                },
+            )
+        return partitions
+
+    @override
+    def get_url_params(
+        self,
+        context: Context | None,
+        next_page_token: Any | None,
+    ) -> dict[str, Any]:
+        """Include ``feedId`` only for non-tenant package feeds."""
+        params = super().get_url_params(context, next_page_token)
+        if context and (feed_id := context.get("feed_id")):
+            params["feedId"] = feed_id
+        return params
+
+    @override
+    def post_process(
+        self,
+        row: dict,
+        context: Context | None = None,
+    ) -> dict | None:
+        """Attach feed lineage fields."""
+        feed_id = TENANT_FEED_ID
+        folder_paths: list[str] = []
+        if context:
+            feed_id = str(context.get("feed_id") or TENANT_FEED_ID)
+            raw_paths = context.get("folder_paths") or []
+            folder_paths = [str(path) for path in raw_paths]
+        return {
+            **row,
+            "feed_id": feed_id,
+            "folder_paths": folder_paths,
+        }
 
 
 class ReleasesStream(UiPathFolderScopedStream):

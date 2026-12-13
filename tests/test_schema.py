@@ -11,6 +11,7 @@ from tap_uipath.schema import (
     OPENAPI_SOURCE,
     STREAM_SCHEMA_KEYS,
     UiPathOpenAPINormalizer,
+    with_feed_context,
     with_folder_context,
 )
 
@@ -130,3 +131,11 @@ def test_with_folder_context_adds_lineage_fields() -> None:
     assert "folder_path" in merged["properties"]
     assert "folder_key" in merged["properties"]
     assert "folder_id" in merged["properties"]
+
+
+def test_with_feed_context_adds_lineage_fields() -> None:
+    """Feed-scoped streams gain feed_id and folder_paths."""
+    base = {"type": "object", "properties": {"Key": {"type": "string"}}}
+    merged = with_feed_context(base)
+    assert "feed_id" in merged["properties"]
+    assert "folder_paths" in merged["properties"]

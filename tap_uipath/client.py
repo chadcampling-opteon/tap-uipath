@@ -9,12 +9,13 @@ from functools import cached_property
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, ClassVar
 
+import requests
 from singer_sdk.helpers.jsonpath import extract_jsonpath
 from singer_sdk.streams import RESTStream
 
 from tap_uipath.auth import DEFAULT_TOKEN_URL, UiPathAuthenticator
 from tap_uipath.pagination import ODataOffsetPaginator
-from tap_uipath.schema import OPENAPI_SOURCE, with_folder_context
+from tap_uipath.schema import OPENAPI_SOURCE, with_feed_context, with_folder_context
 
 if sys.version_info >= (3, 12):
     from typing import override
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from datetime import datetime
 
-    import requests
     from singer_sdk.helpers.types import Auth, Context
     from singer_sdk.pagination import BaseAPIPaginator
     from singer_sdk.streams.rest import HTTPRequest, PageContext
@@ -63,6 +63,14 @@ class UiPathStream(RESTStream):
         organization = self.config["organization"]
         tenant = self.config["tenant"]
         return f"{host}/{organization}/{tenant}/orchestrator_/odata"
+
+    @property
+    def api_url_base(self) -> str:
+        """Tenant-scoped Orchestrator ``/api`` root (non-OData endpoints)."""
+        odata = self.url_base.rstrip("/")
+        if odata.endswith("/odata"):
+            return odata[: -len("/odata")] + "/api"
+        return odata.rsplit("/", 1)[0] + "/api"
 
     @override
     @cached_property
@@ -114,6 +122,88 @@ class UiPathStream(RESTStream):
     def build_incremental_filter(self, starting: datetime) -> str | None:  # noqa: ARG002
         """Override on incremental streams to return an OData ``$filter`` clause."""
         return None
+
+    def _authenticated_get(
+        self,
+        url: str,
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        validate: bool = True,
+    ) -> requests.Response:
+        """Issue an authenticated GET using the stream session."""
+        request = self.requests_session.prepare_request(
+            requests.Request("GET", url, params=params, headers=headers or {}),
+        )
+        authenticated = self.authenticator(request)
+        response = self.requests_session.send(
+            authenticated,
+            timeout=self.timeout,
+            allow_redirects=self.allow_redirects,
+        )
+        if validate:
+            self.validate_response(response)
+        return response
+
+    def iter_folders(self) -> Iterable[dict]:
+        """Yield folder records, honoring ``folder_paths`` and ``folders_header_path``."""
+        allowlist = self.config.get("folder_paths") or []
+        headers: dict[str, str] = {}
+        header_path = self.config.get("folders_header_path", "Shared")
+        if header_path:
+            headers["X-UIPATH-FolderPath"] = str(header_path)
+
+        skip = 0
+        while True:
+            response = self._authenticated_get(
+                f"{self.url_base}/Folders",
+                params={
+                    "$top": self.page_size,
+                    "$skip": skip,
+                    "$orderby": "FullyQualifiedName asc, Id asc",
+                },
+                headers=headers,
+            )
+            value = response.json().get("value") or []
+            for record in value:
+                folder_path = record.get("FullyQualifiedName")
+                if not folder_path:
+                    continue
+                if allowlist and folder_path not in allowlist:
+                    continue
+                yield record
+            if len(value) < self.page_size:
+                break
+            skip += self.page_size
+
+    def get_folder_feed_id(self, folder_id: int, folder_path: str) -> str | None:
+        """Resolve a folder's package feed GUID, or ``None`` for the tenant feed.
+
+        Returns ``None`` when the folder has no feed or the call is forbidden and
+        ``skip_forbidden_folders`` is enabled.
+        """
+        response = self._authenticated_get(
+            f"{self.api_url_base}/PackageFeeds/GetFolderFeed",
+            params={"folderId": folder_id},
+            headers={"X-UIPATH-FolderPath": folder_path},
+            validate=False,
+        )
+        if response.status_code == HTTPStatus.FORBIDDEN and _should_skip_forbidden(
+            self.config,
+        ):
+            self.logger.warning(
+                "Skipping GetFolderFeed for folder %s (id=%s): forbidden",
+                folder_path,
+                folder_id,
+            )
+            return None
+        self.validate_response(response)
+        if response.status_code != HTTPStatus.OK or not response.content:
+            return None
+        feed_id = response.json()
+        if feed_id is None or feed_id == "":
+            return None
+        return str(feed_id)
 
     @override
     def get_url_params(
@@ -174,6 +264,10 @@ class UiPathStream(RESTStream):
         return resolved
 
 
+def _should_skip_forbidden(config: dict) -> bool:
+    return bool(config.get("skip_forbidden_folders", True))
+
+
 class UiPathFolderScopedStream(UiPathStream):
     """Stream that iterates once per accessible Orchestrator folder."""
 
@@ -183,9 +277,8 @@ class UiPathFolderScopedStream(UiPathStream):
     @override
     def validate_response(self, response: requests.Response) -> None:
         """Skip folders the client cannot access instead of failing the full sync."""
-        if (
-            response.status_code == HTTPStatus.FORBIDDEN
-            and self.config.get("skip_forbidden_folders", True)
+        if response.status_code == HTTPStatus.FORBIDDEN and _should_skip_forbidden(
+            self.config,
         ):
             folder = (
                 response.request.headers.get("X-UIPATH-FolderPath")
@@ -196,6 +289,37 @@ class UiPathFolderScopedStream(UiPathStream):
                 "Skipping stream '%s' for folder %s: %s",
                 self.name,
                 folder,
+                self.response_error_message(response),
+            )
+            return
+        super().validate_response(response)
+
+
+class UiPathFeedScopedStream(UiPathStream):
+    """Stream partitioned by unique package feed (tenant + folder feeds)."""
+
+    feed_scoped: ClassVar[bool] = True
+    state_partitioning_keys: ClassVar[list[str]] = ["feed_id"]
+
+    @property
+    @override
+    def schema(self) -> dict:
+        """Load OpenAPI component schema and add feed lineage fields."""
+        resolved = OPENAPI_SOURCE.get_schema(
+            self.openapi_component,
+            key_properties=self.primary_keys,
+        )
+        return with_feed_context(resolved)
+
+    @override
+    def validate_response(self, response: requests.Response) -> None:
+        """Skip feeds the client cannot access instead of failing the full sync."""
+        if response.status_code == HTTPStatus.FORBIDDEN and _should_skip_forbidden(
+            self.config,
+        ):
+            self.logger.warning(
+                "Skipping stream '%s' for feed partition: %s",
+                self.name,
                 self.response_error_message(response),
             )
             return

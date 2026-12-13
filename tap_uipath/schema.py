@@ -119,11 +119,28 @@ FOLDER_CONTEXT_PROPERTIES: dict = {
     "folder_id": {"type": ["integer", "null"]},
 }
 
+FEED_CONTEXT_PROPERTIES: dict = {
+    "feed_id": {"type": ["string", "null"]},
+    "folder_paths": {
+        "type": ["array", "null"],
+        "items": {"type": ["string", "null"]},
+    },
+}
+
 
 def with_folder_context(schema: dict) -> dict:
     """Merge tap-only folder lineage fields into an OpenAPI-derived schema."""
     merged = dict(schema)
     properties = dict(merged.get("properties") or {})
     properties.update(FOLDER_CONTEXT_PROPERTIES)
+    merged["properties"] = properties
+    return merged
+
+
+def with_feed_context(schema: dict) -> dict:
+    """Merge tap-only package-feed lineage fields into an OpenAPI-derived schema."""
+    merged = dict(schema)
+    properties = dict(merged.get("properties") or {})
+    properties.update(FEED_CONTEXT_PROPERTIES)
     merged["properties"] = properties
     return merged

@@ -38,3 +38,14 @@ def test_folder_scoped_streams_include_lineage_fields() -> None:
         if isinstance(props["Robot"]["type"], list)
         else [props["Robot"]["type"]]
     )
+
+
+def test_processes_stream_is_feed_scoped() -> None:
+    tap = TapUiPath(config=SAMPLE_CONFIG)
+    processes = next(s for s in tap.discover_streams() if s.name == "processes")
+    assert processes.primary_keys == ("Key", "feed_id")
+    assert getattr(processes, "parent_stream_type", None) is None
+    props = processes.schema["properties"]
+    assert "feed_id" in props
+    assert "folder_paths" in props
+    assert "folder_path" not in props

@@ -12,7 +12,7 @@ One tap discovers every folder the OAuth client can access, then extracts folder
 | `queue_definitions` | `/QueueDefinitions` | Per folder | |
 | `queue_items` | `/QueueItems` | Per folder | Incremental on `CreationTime` |
 | `jobs` | `/Jobs` | Per folder | Incremental; `$expand=Robot,Machine,Release` |
-| `processes` | `/Processes` | Per folder | |
+| `processes` | `/Processes` | Per package feed | Tenant feed once + each unique folder feed (`feedId`) |
 | `releases` | `/Releases` | Per folder | |
 
 Schemas are loaded from a vendored Orchestrator OpenAPI 3.0 document (`tap_uipath/openapi/public.json`) via SDK `OpenAPISchema`, with enum/pattern/length-bound stripping for target validation safety (UiPath’s OpenAPI often understates real string lengths). Nested objects are kept as objects.
