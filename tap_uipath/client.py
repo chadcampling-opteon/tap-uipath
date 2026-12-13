@@ -22,8 +22,9 @@ if sys.version_info >= (3, 12):
 else:
     from typing_extensions import override
 
+from collections.abc import Iterable, Mapping
+
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from datetime import datetime
 
     from singer_sdk.helpers.types import Auth, Context
@@ -264,7 +265,7 @@ class UiPathStream(RESTStream):
         return resolved
 
 
-def _should_skip_forbidden(config: dict) -> bool:
+def _should_skip_forbidden(config: Mapping[str, Any]) -> bool:
     return bool(config.get("skip_forbidden_folders", True))
 
 

@@ -10,7 +10,7 @@ SAMPLE_CONFIG = {
     "organization": "my-org",
     "tenant": "dev",
     "start_date": "2023-07-01T00:00:00Z",
-    "folder_paths": ["Shared"],
+    "folder_paths": ["Default"],
 }
 
 

@@ -29,10 +29,10 @@ def test_partitions_dedupe_shared_feed_and_include_tenant(monkeypatch) -> None:
         stream,
         "iter_folders",
         lambda: [
-            {"Id": 1, "FullyQualifiedName": "Projects_CitizenDevelopers"},
-            {"Id": 2, "FullyQualifiedName": "Projects_CitizenDevelopers/CD_Finance"},
-            {"Id": 3, "FullyQualifiedName": "SpecialProjects"},
-            {"Id": 4, "FullyQualifiedName": "Shared"},
+            {"Id": 1, "FullyQualifiedName": "Parent"},
+            {"Id": 2, "FullyQualifiedName": "Parent/Child"},
+            {"Id": 3, "FullyQualifiedName": "TeamA"},
+            {"Id": 4, "FullyQualifiedName": "Default"},
         ],
     )
 
@@ -53,13 +53,13 @@ def test_partitions_dedupe_shared_feed_and_include_tenant(monkeypatch) -> None:
     assert {
         "feed_id": "feed-shared",
         "folder_paths": [
-            "Projects_CitizenDevelopers",
-            "Projects_CitizenDevelopers/CD_Finance",
+            "Parent",
+            "Parent/Child",
         ],
     } in partitions
     assert {
         "feed_id": "feed-special",
-        "folder_paths": ["SpecialProjects"],
+        "folder_paths": ["TeamA"],
     } in partitions
     assert len(partitions) == 3
 
@@ -82,11 +82,11 @@ def test_post_process_sets_tenant_feed_id_empty_string() -> None:
 
     row = stream.post_process(
         {"Key": "pkg:1.0.0"},
-        {"feed_id": "feed-special", "folder_paths": ["SpecialProjects"]},
+        {"feed_id": "feed-special", "folder_paths": ["TeamA"]},
     )
     assert row is not None
     assert row["feed_id"] == "feed-special"
-    assert row["folder_paths"] == ["SpecialProjects"]
+    assert row["folder_paths"] == ["TeamA"]
 
 
 def test_api_url_base_derived_from_odata() -> None:
@@ -105,14 +105,20 @@ def test_validate_response_skips_forbidden_feed_by_default() -> None:
     stream.validate_response(response)
 
 
-def test_validate_response_raises_when_skip_forbidden_disabled() -> None:
+def test_validate_response_raises_when_skip_forbidden_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     stream = _stream(skip_forbidden_folders=False)
     response = MagicMock()
     response.status_code = 403
     response.url = "https://example.com/Processes"
     response.text = "forbidden"
     response.request.headers = {}
-    stream.response_error_message = MagicMock(return_value="403 forbidden")
+    monkeypatch.setattr(
+        stream,
+        "response_error_message",
+        MagicMock(return_value="403 forbidden"),
+    )
 
     with pytest.raises(FatalAPIError):
         stream.validate_response(response)
